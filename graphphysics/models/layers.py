@@ -312,15 +312,22 @@ class Normalizer(nn.Module):
             "name": self.name,
         }
 
+def sinkhorn_knopp(log_alpha: torch.Tensor, n_iters: int = 20) -> torch.Tensor:
+    """Projette sur le polytope de Birkhoff (matrices doublement stochastiques)."""
+    matrix = torch.exp(log_alpha)
+    for _ in range(n_iters):
+        matrix = matrix / (matrix.sum(dim=-2, keepdim=True) + 1e-6)
+        matrix = matrix / (matrix.sum(dim=-1, keepdim=True) + 1e-6)
+    return matrix
 
-class GraphNetBlock(MessagePassing):
+class GraphNetBlockmHC(MessagePassing):
     """
-    Graph Network Block implementing the message passing mechanism.
+    manifold constrained Hyperconnectivity Graph Network Block implementing the message passing mechanism.
     This block updates both node and edge features.
     """
 
     def __init__(
-        self, hidden_size: int, nb_of_layers: int = 4, layer_norm: bool = True
+        self, hidden_size: int, nb_of_layers: int = 4, layer_norm: bool = True, expansion_rate: int = 4
     ):
         """
         Initializes the GraphNetBlock.
@@ -333,6 +340,9 @@ class GraphNetBlock(MessagePassing):
                 Defaults to True.
         """
         super().__init__(aggr="add", flow="source_to_target")
+        self.C = hidden_size
+        self.n = expansion_rate
+        self.stream_dim = hidden_size * expansion_rate
         edge_input_dim = 3 * hidden_size
         node_input_dim = 2 * hidden_size
         self.edge_block = build_mlp(
@@ -350,6 +360,16 @@ class GraphNetBlock(MessagePassing):
             layer_norm=layer_norm,
         )
 
+        self.mhc_norm = RMSNorm(self.stream_dim)
+
+        self.param_dim = 2 * self.n + self.n * self.n
+        self.to_mhc_params = nn.Linear(self.stream_dim, self.param_dim)
+
+        self.gate_factors = nn.Parameter(torch.zeros(3)) # alpha
+        self.bias_pre = nn.Parameter(torch.zeros(self.n))
+        self.bias_post = nn.Parameter(torch.zeros(self.n))
+        self.bias_res = nn.Parameter(torch.zeros(self.n, self.n))
+
     def forward(
         self,
         x: torch.Tensor,
@@ -358,10 +378,10 @@ class GraphNetBlock(MessagePassing):
         size: int = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Forward pass of the GraphNetBlock.
+        Forward pass of the GraphNetBlockmHC.
 
         Args:
-            x (torch.Tensor): Node features of shape [num_nodes, hidden_size].
+            x (torch.Tensor): Node features of shape [num_nodes, stream_size].
             edge_index (torch.Tensor): Edge indices of shape [2, num_edges].
             edge_attr (torch.Tensor): Edge features of shape [num_edges, hidden_size].
             size (Size, optional): The size of the source and target nodes.
@@ -370,21 +390,62 @@ class GraphNetBlock(MessagePassing):
         Returns:
             Tuple[torch.Tensor, torch.Tensor]: Updated node features and edge features.
         """
-        # Update edge attributes
-        row, col = edge_index
-        x_i = x[col]  # Target node features
-        x_j = x[row]  # Source node features
-        edge_attr_ = self.edge_update(edge_attr, x_i, x_j)
+        num_nodes = x.size(0)
+        x_norm = self.mhc_norm(x)
+        params = self.to_mhc_params(x_norm) # [N, 2n + n^2]
+        
+        raw_pre, raw_post, raw_res = torch.split(
+            params, [self.n, self.n, self.n * self.n], dim=-1
+        )
+        raw_res = raw_res.view(num_nodes, self.n, self.n)
 
-        # Perform message passing and update node features
-        x_ = self.propagate(
-            edge_index, x=x, edge_attr=edge_attr_, size=(x.size(0), x.size(0))
+        # Eq. 8 du papier
+        H_pre = torch.sigmoid(self.gate_factors[0] * raw_pre + self.bias_pre).unsqueeze(1) # [N, 1, n]
+        H_post = 2 * torch.sigmoid(self.gate_factors[1] * raw_post + self.bias_post).unsqueeze(2) # [N, n, 1]
+        H_res = sinkhorn_knopp(self.gate_factors[2] * raw_res + self.bias_res) # [N, n, n]
+
+        # --- Etape B : Projection "Down" (H_pre) ---
+        # On passe du flux large (n*C) au flux de travail (C)
+        # x est [N, n*C] -> vue [N, n, C]
+
+        x_view = x.view(num_nodes, self.n, self.C)
+        # Combinaison pondérée : [N, n, C] * [N, 1, n] -> [N, C]
+        x_in = torch.einsum('bnc, bqn -> bqc', x_view, H_pre).squeeze(1)
+
+        # --- Etape C : Message Passing Classique (Fonction F) ---
+        # On utilise x_in (taille C) pour les calculs physiques
+        row, col = edge_index
+        x_i = x_in[col]
+        x_j = x_in[row]
+        
+        # Update des arêtes (reste standard)
+        # F_edge(h_edge, h_node)
+        edge_attr_ = self.edge_update(edge_attr, x_i, x_j)
+        
+        # Propagation et Update des noeuds
+        # F_node(h_node, aggr_messages)
+        # x_delta correspond à F(H_pre * x) dans l'équation
+        x_delta = self.propagate(
+            edge_index, x=x_in, edge_attr=edge_attr_, size=(num_nodes, num_nodes)
         )
 
-        edge_attr = edge_attr + edge_attr_
-        x = x + x_
 
-        return x, edge_attr
+        # --- Etape D : Update du Flux (H_res + H_post) ---
+        # Eq. 3: x_new = H_res * x + H_post * F(...)
+        
+        # 1. Mélange du flux existant (H_res * x)
+        # [N, n, n] * [N, n, C] -> [N, n, C]
+        x_stream_mixed = torch.einsum('bnm, bmc -> bnc', H_res, x_view)
+        
+        # 2. Injection du résultat du calcul (H_post * x_delta)
+        # [N, C] * [N, n, 1] -> [N, n, C]
+        residual_contribution = torch.einsum('bc, bnq -> bnc', x_delta, H_post)
+        
+        # Somme finale
+        x_new = x_stream_mixed + residual_contribution
+        
+        # Aplatir pour la sortie [N, n*C]
+        return x_new.view(num_nodes, -1), edge_attr
 
     def edge_update(
         self, edge_attr: torch.Tensor, x_i: torch.Tensor, x_j: torch.Tensor

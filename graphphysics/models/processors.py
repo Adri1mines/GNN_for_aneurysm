@@ -3,7 +3,7 @@ import torch.nn as nn
 from torch_geometric.data import Data
 
 from graphphysics.models.layers import (
-    GraphNetBlock,
+    GraphNetBlockmHC,
     build_mlp,
 )
 
@@ -26,6 +26,7 @@ class EncodeProcessDecode(nn.Module):
         output_size: int,
         hidden_size: int = 128,
         only_processor: bool = False,
+        expansion_rate: int = 4
     ):
         """
         Initializes the EncodeProcessDecode model.
@@ -43,12 +44,14 @@ class EncodeProcessDecode(nn.Module):
         self.only_processor = only_processor
         self.hidden_size = hidden_size
         self.d = output_size
+        self.expansion_rate = expansion_rate
+        self.stream_size = hidden_size * expansion_rate
 
         if not self.only_processor:
             self.nodes_encoder = build_mlp(
                 in_size=node_input_size,
                 hidden_size=hidden_size,
-                out_size=hidden_size,
+                out_size=self.stream_size,
             )
 
             self.edges_encoder = build_mlp(
@@ -58,14 +61,14 @@ class EncodeProcessDecode(nn.Module):
             )
 
             self.decode_module = build_mlp(
-                in_size=hidden_size,
+                in_size=self.stream_size,
                 hidden_size=hidden_size,
                 out_size=output_size,
                 layer_norm=False,
             )
 
         self.processor_list = nn.ModuleList(
-            [GraphNetBlock(hidden_size=hidden_size) for _ in range(message_passing_num)]
+            [GraphNetBlockmHC(hidden_size=hidden_size, expansion_rate=expansion_rate) for _ in range(message_passing_num)]
         )
 
     def forward(self, graph: Data) -> torch.Tensor:

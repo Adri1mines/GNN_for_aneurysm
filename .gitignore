@@ -5,6 +5,9 @@ dataset/
 checkpoints/
 predictions/
 wandb/
+meshes/
+.gitignore
+nohup.out
 
 copy.sh
 job.sh

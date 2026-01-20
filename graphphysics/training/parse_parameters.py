@@ -86,6 +86,8 @@ def get_model(param: Dict[str, Any], only_processor: bool = False):
     model_type = param.get("model", {}).get("type", "")
     node_input_size = param["model"]["node_input_size"] + NodeType.SIZE
 
+    expansion_rate = param["model"].get("expansion_rate", 4)
+
     if model_type == "epd":
         return EncodeProcessDecode(
             message_passing_num=param["model"]["message_passing_num"],
@@ -94,6 +96,7 @@ def get_model(param: Dict[str, Any], only_processor: bool = False):
             output_size=param["model"]["output_size"],
             hidden_size=param["model"]["hidden_size"],
             only_processor=only_processor,
+            expansion_rate=expansion_rate
         )
     else:
         raise ValueError(f"Model type '{model_type}' not supported.")

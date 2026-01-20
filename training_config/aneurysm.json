@@ -1,17 +1,18 @@
 {
     "dataset": {
         "extension": "xdmf",
-        "xdmf_folder": "dataset/train",
+        "xdmf_folder": "graphphysics/dataset/train",
         "meta_path": "dataset_config/aneurysm_meta.json",
         "targets": ["Vitesse"]
     },
     "model": {
         "type": "epd",
-        "message_passing_num": 10,
+        "message_passing_num": 20,
         "hidden_size": 64,
         "node_input_size": 13,
         "output_size": 3,
-        "edge_input_size": 4
+        "edge_input_size": 4,
+        "expansion_rate": 4
     },
     "index": {
         "feature_index_start": 0,
