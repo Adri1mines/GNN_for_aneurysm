@@ -322,7 +322,6 @@ def build_preprocessing(
                     node_type_index=world_pos_parameters["node_type_index"],
                     radius=world_pos_parameters.get("radius", 0.03),
                 ),
-                add_navier_stokes_features
             ]
         )
         preprocessing.extend(add_edge_features())
@@ -353,60 +352,60 @@ def build_preprocessing(
 
 
 
-def add_navier_stokes_features(graph: Data) -> Data:
-    """
-    Approximation des termes de Navier-Stokes (Diffusion, Divergence) sur le graphe.
-    """
-    # Vérification de sécurité : on a besoin des arêtes pour calculer des dérivées spatiales
-    if graph.edge_index is None:
-        print("WARNING: edge_index manquant. Impossible de calculer les dérivées spatiales.")
-        return graph
+# def add_navier_stokes_features(graph: Data) -> Data:
+#     """
+#     Approximation des termes de Navier-Stokes (Diffusion, Divergence) sur le graphe.
+#     """
+#     # Vérification de sécurité : on a besoin des arêtes pour calculer des dérivées spatiales
+#     if graph.edge_index is None:
+#         print("WARNING: edge_index manquant. Impossible de calculer les dérivées spatiales.")
+#         return graph
 
-    # Indices : Source (j) -> Target (i)
-    # PyG convention: flow="source_to_target", donc row=source, col=target
-    row, col = graph.edge_index
+#     # Indices : Source (j) -> Target (i)
+#     # PyG convention: flow="source_to_target", donc row=source, col=target
+#     row, col = graph.edge_index
     
-    # Récupération Position et Vitesse
-    # (Adaptez les indices selon votre build_features actuel !)
-    pos = graph.x[:, 7:10]        # Indices basés sur votre code précédent
-    velocity = graph.x[:, 0:3]    # Indices basés sur votre code précédent
+#     # Récupération Position et Vitesse
+#     # (Adaptez les indices selon votre build_features actuel !)
+#     pos = graph.x[:, 7:10]        # Indices basés sur votre code précédent
+#     velocity = graph.x[:, 0:3]    # Indices basés sur votre code précédent
     
-    # --- 1. Pré-calculs vectoriels sur les arêtes ---
-    # Différence de position (dx) et distance
-    pos_diff = pos[row] - pos[col] # x_j - x_i
-    dist = torch.norm(pos_diff, p=2, dim=-1, keepdim=True).clamp(min=1e-6)
+#     # --- 1. Pré-calculs vectoriels sur les arêtes ---
+#     # Différence de position (dx) et distance
+#     pos_diff = pos[row] - pos[col] # x_j - x_i
+#     dist = torch.norm(pos_diff, p=2, dim=-1, keepdim=True).clamp(min=1e-6)
     
-    # Différence de vitesse (du)
-    vel_diff = velocity[row] - velocity[col] # v_j - v_i
+#     # Différence de vitesse (du)
+#     vel_diff = velocity[row] - velocity[col] # v_j - v_i
     
-    # --- 2. Terme de DIFFUSION (Laplacien approx) ---
-    # Correspond à nu * Nabla^2 u.
-    # C'est la somme pondérée des différences de vitesse avec les voisins.
-    # On divise par la distance au carré pour pondérer (poids type "inverse distance")
-    weights = 1.0 / dist
-    weighted_vel_diff = vel_diff * weights
+#     # --- 2. Terme de DIFFUSION (Laplacien approx) ---
+#     # Correspond à nu * Nabla^2 u.
+#     # C'est la somme pondérée des différences de vitesse avec les voisins.
+#     # On divise par la distance au carré pour pondérer (poids type "inverse distance")
+#     weights = 1.0 / dist
+#     weighted_vel_diff = vel_diff * weights
     
-    # Somme sur tous les voisins pour chaque noeud (Aggregation)
-    # [N_edges, 3] -> [N_nodes, 3]
-    laplacian_u = scatter(weighted_vel_diff, col, dim=0, dim_size=graph.num_nodes, reduce='mean')
+#     # Somme sur tous les voisins pour chaque noeud (Aggregation)
+#     # [N_edges, 3] -> [N_nodes, 3]
+#     laplacian_u = scatter(weighted_vel_diff, col, dim=0, dim_size=graph.num_nodes, reduce='mean')
     
-    # --- 3. Terme de DIVERGENCE (Conservation de masse) ---
-    # Correspond à Nabla . u
-    # C'est la projection de la différence de vitesse sur le vecteur unitaire reliant les noeuds
-    dir_vector = pos_diff / dist # Vecteur unitaire u_ij
+#     # --- 3. Terme de DIVERGENCE (Conservation de masse) ---
+#     # Correspond à Nabla . u
+#     # C'est la projection de la différence de vitesse sur le vecteur unitaire reliant les noeuds
+#     dir_vector = pos_diff / dist # Vecteur unitaire u_ij
     
-    # Produit scalaire (Dot product) pour chaque arête : (v_j - v_i) . u_ij
-    radial_vel_diff = torch.sum(vel_diff * dir_vector, dim=-1, keepdim=True)
+#     # Produit scalaire (Dot product) pour chaque arête : (v_j - v_i) . u_ij
+#     radial_vel_diff = torch.sum(vel_diff * dir_vector, dim=-1, keepdim=True)
     
-    # Somme sur les voisins
-    # [N_edges, 1] -> [N_nodes, 1]
-    divergence_u = scatter(radial_vel_diff, col, dim=0, dim_size=graph.num_nodes, reduce='mean')
+#     # Somme sur les voisins
+#     # [N_edges, 1] -> [N_nodes, 1]
+#     divergence_u = scatter(radial_vel_diff, col, dim=0, dim_size=graph.num_nodes, reduce='mean')
 
-    # --- 4. Intégration dans le graphe ---
-    # On ajoute :
-    # - Laplacien (Vecteur 3D) -> Aide pour la viscosité
-    # - Divergence (Scalaire 1D) -> Aide pour l'incompressibilité
+#     # --- 4. Intégration dans le graphe ---
+#     # On ajoute :
+#     # - Laplacien (Vecteur 3D) -> Aide pour la viscosité
+#     # - Divergence (Scalaire 1D) -> Aide pour l'incompressibilité
     
-    graph.x = torch.cat([graph.x, laplacian_u, divergence_u], dim=-1)
+#     graph.x = torch.cat([graph.x, laplacian_u, divergence_u], dim=-1)
     
-    return graph
+#     return graph
