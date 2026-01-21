@@ -344,7 +344,7 @@ class GraphNetBlockmHC_nocompression(MessagePassing):
         self.n = expansion_rate
         self.stream_dim = hidden_size * expansion_rate
         edge_input_dim = hidden_size + 2*hidden_size*expansion_rate
-        node_input_dim = 2 * hidden_size
+        node_input_dim = expansion_rate * hidden_size + hidden_size
         self.edge_block = build_mlp(
             in_size=edge_input_dim,
             hidden_size=hidden_size,
@@ -355,7 +355,7 @@ class GraphNetBlockmHC_nocompression(MessagePassing):
         self.node_block = build_mlp(
             in_size=node_input_dim,
             hidden_size=hidden_size,
-            out_size=hidden_size,
+            out_size=hidden_size*expansion_rate,
             nb_of_layers=nb_of_layers,
             layer_norm=layer_norm,
         )
@@ -365,7 +365,7 @@ class GraphNetBlockmHC_nocompression(MessagePassing):
         self.param_res = self.n * self.n
         self.to_mhc_params = nn.Linear(self.stream_dim, self.param_res)
 
-        self.gate_factor = nn.Parameter(torch.zeros(1)) # alpha
+        self.gate_factor = nn.Parameter(torch.zeros(2)) # alpha
         self.bias_res = nn.Parameter(torch.zeros(self.n, self.n))
 
     def forward(
@@ -397,7 +397,6 @@ class GraphNetBlockmHC_nocompression(MessagePassing):
 
         # Eq. 8 du papier
         H_res = sinkhorn_knopp(self.gate_factor[0] * raw_res + self.bias_res) # [N, n, n]
-
         # --- Etape B : Projection "Down" (H_pre) ---
         # On passe du flux large (n*C) au flux de travail (C)
         # x est [N, n*C] -> vue [N, n, C]
@@ -407,13 +406,13 @@ class GraphNetBlockmHC_nocompression(MessagePassing):
         # 1. Mélange du flux existant (H_res * x)
         # [N, n, n] * [N, n, C] -> [N, n, C]
         x_stream_mixed = torch.einsum('bnm, bmc -> bnc', H_res, x_3)
-    
+        x_stream_mixed = x_stream_mixed.view(num_nodes,-1)
 
         # --- Etape C : Message Passing Classique (Fonction F) ---
         # On utilise x_in (taille C) pour les calculs physiques
         row, col = edge_index
-        x_i = x_3[col]
-        x_j = x_3[row]
+        x_i = x[col]
+        x_j = x[row]
         
         # Update des arêtes (reste standard)
         # F_edge(h_edge, h_node)
@@ -424,7 +423,6 @@ class GraphNetBlockmHC_nocompression(MessagePassing):
         x_delta = self.propagate(
             edge_index, x=x, edge_attr=edge_attr_, size=(num_nodes, num_nodes)
         )
-        
         # Somme finale
         x_new = x_stream_mixed + x_delta
         
