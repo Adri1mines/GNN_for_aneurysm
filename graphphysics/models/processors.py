@@ -3,7 +3,7 @@ import torch.nn as nn
 from torch_geometric.data import Data
 
 from graphphysics.models.layers import (
-    GraphNetBlockmHC,
+    GraphNetBlockmHC_nocompression,
     build_mlp,
 )
 
@@ -68,7 +68,7 @@ class EncodeProcessDecode(nn.Module):
             )
 
         self.processor_list = nn.ModuleList(
-            [GraphNetBlockmHC(hidden_size=hidden_size, expansion_rate=expansion_rate) for _ in range(message_passing_num)]
+            [GraphNetBlockmHC_nocompression(hidden_size=hidden_size, expansion_rate=expansion_rate) for _ in range(message_passing_num)]
         )
 
     def forward(self, graph: Data) -> torch.Tensor:
